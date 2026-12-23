@@ -1,0 +1,44 @@
+name: Sync Yatta Schools from Google Sheets
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 */6 * * *"
+  push:
+    paths:
+      - "scripts/sync_schools.py"
+      - ".github/workflows/sync-schools.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-yatta-schools
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Download and validate Google Sheets data
+        run: python scripts/sync_schools.py
+
+      - name: Commit updated data only when changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/schools.json
+          if git diff --cached --quiet; then
+            echo "No data changes to commit."
+          else
+            git commit -m "chore(data): sync schools from Google Sheets"
+            git push
+          fi
