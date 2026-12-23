@@ -164,6 +164,21 @@
             color: #666;
         }
         
+        .data-status {
+            margin: 0 0 14px;
+            padding: 10px 14px;
+            border-radius: 9px;
+            background: #e8f5e9;
+            color: #256029;
+            font-size: 13px;
+            text-align: center;
+        }
+
+        .data-status.offline {
+            background: #fff3e0;
+            color: #8a4b08;
+        }
+
         .schools-list {
             display: flex;
             flex-direction: column;
@@ -623,6 +638,10 @@
             </div>
         </div>
         
+        <div id="dataStatus" class="data-status" role="status" aria-live="polite">
+            جارٍ التحقق من تحديث بيانات المدارس...
+        </div>
+
         <div class="schools-list" id="schoolsList">
             <div class="loading">
                 <div class="loading-spinner"></div>
@@ -669,27 +688,25 @@
     </div>
 
     <script>
-        const CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSV83qP_8dMi5vLgbWuLRJHEYXFGDstmGHADq4tNcUe8YZFqnUulSVJmmuIo0vUuiRiWOFTDxphrmGq/pub?output=csv';
-        
-        // Use Jina AI as CORS proxy
-        const PROXY_URL = 'https://r.jina.ai/http://';
-        
+        const DATA_URL = 'data/schools.json';
+        const LOCAL_DATA_KEY = 'yatta_schools_data_v1';
+
         const GRADE_ORDER = {
             'الأول الأساسي': 1, 'الثاني الأساسي': 2, 'الثالث الاساسي': 3, 'الرابع الاساسي': 4,
             'الخامس الاساسي': 5, 'السادس الاساسي': 6, 'السابع الاساسي': 7, 'الثامن الاساسي': 8,
             'التاسع الاساسي': 9, 'العاشرالاساسي': 10, 'الحادي عشر ادبي': 11, 'الثاني عشر ادبي': 12,
             'الثاني عشر صناعي': 13, 'العاشر المهني': 12
         };
-        
+
         let schoolsData = [];
         let map = null;
         let marker = null;
-        
+
         function toArabic(num) {
             if (num === undefined || num === null) return num;
             return toEnglish(num);
         }
-        
+
         function toEnglish(num) {
             const hindi = ['٠','١','٢','٣','٤','٥','٦','٧','٨','٩'];
             const english = ['0','1','2','3','4','5','6','7','8','9'];
@@ -702,85 +719,96 @@
             }
             return num;
         }
-        
+
         function parseGrade(grade) {
             return GRADE_ORDER[grade] || parseInt(toEnglish(grade)) || 0;
         }
-        
+
+        function prepareSchools(rows) {
+            if (!Array.isArray(rows)) throw new Error('صيغة ملف البيانات غير صحيحة');
+            const validRows = rows.filter(row => row && typeof row === 'object' &&
+                String(row['اسم المدرسة'] || '').trim());
+            if (!validRows.length) throw new Error('ملف البيانات لا يحتوي على مدارس');
+            return validRows.map(row => {
+                const obj = {...row};
+                obj.minGrade = parseGrade(obj['ادنى صف']);
+                obj.maxGrade = parseGrade(obj['اعلى صف']);
+                obj.students = parseInt(toEnglish(String(obj['مجموع الطلاب'] || '0')).replace(/,/g, '')) || 0;
+                obj.teachers = parseFloat(toEnglish(String(obj['مجموع المعلمين'] || '0')).replace(/,/g, '')) || 0;
+                return obj;
+            });
+        }
+
+        function showDataStatus(message, offline = false) {
+            const status = document.getElementById('dataStatus');
+            status.textContent = message;
+            status.classList.toggle('offline', offline);
+        }
+
+        function displaySchools(rows, generatedAt, sourceLabel) {
+            schoolsData = prepareSchools(rows);
+            initFilters();
+            renderSchools();
+            updateStats();
+
+            let dateText = '';
+            if (generatedAt) {
+                const parsedDate = new Date(generatedAt);
+                if (!Number.isNaN(parsedDate.getTime())) {
+                    dateText = ' — آخر تحديث: ' + parsedDate.toLocaleString('ar-PS');
+                }
+            }
+            showDataStatus('تم تحميل بيانات ' + schoolsData.length.toLocaleString('en') +
+                ' مدرسة (' + sourceLabel + ')' + dateText, sourceLabel !== 'محدّثة');
+        }
+
         async function loadData() {
+            let freshDataLoaded = false;
             try {
-                // Use Jina AI as CORS proxy to fetch CSV
-                const response = await fetch(PROXY_URL + encodeURIComponent(CSV_URL));
-                if (!response.ok) throw new Error('Network response was not ok');
-                let text = await response.text();
-                
-                // Handle Jina AI response format - extract CSV from the response
-                if (text.includes('Markdown Content:')) {
-                    text = text.split('Markdown Content:')[1];
+                // الملف محلي داخل GitHub Pages، ولا يعتمد على وسيط خارجي أو CORS.
+                const response = await fetch(DATA_URL, {cache: 'no-cache'});
+                if (!response.ok) throw new Error('تعذّر الوصول إلى ملف البيانات المحلي: ' + response.status);
+                const payload = await response.json();
+                const rows = Array.isArray(payload) ? payload : payload.schools;
+                const prepared = prepareSchools(rows);
+
+                // لا نستبدل النسخة السليمة بملف فارغ أو غير صالح.
+                const cachePayload = {
+                    schools: rows,
+                    generatedAt: payload.generatedAt || new Date().toISOString()
+                };
+                try {
+                    localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify(cachePayload));
+                } catch (storageError) {
+                    console.warn('تعذّر تحديث التخزين المحلي:', storageError);
                 }
-                
-                // Handle CSV parsing more carefully
-                let lines = text.split('\n').filter(l => l.trim());
-                if (lines.length === 0) throw new Error('No data found');
-                
-                // Get headers - handle quoted fields
-                const headerLine = lines[0];
-                const headers = headerLine.split(',').map(h => h.trim().replace(/"/g, ''));
-                
-                schoolsData = [];
-                
-                for (let i = 1; i < lines.length; i++) {
-                    if (!lines[i].trim()) continue;
-                    
-                    // Split by comma, but handle quoted values
-                    const values = [];
-                    let current = '';
-                    let inQuotes = false;
-                    
-                    for (let char of lines[i]) {
-                        if (char === '"') {
-                            inQuotes = !inQuotes;
-                        } else if (char === ',' && !inQuotes) {
-                            values.push(current.trim());
-                            current = '';
-                        } else {
-                            current += char;
-                        }
-                    }
-                    values.push(current.trim());
-                    
-                    if (values.length >= headers.length) {
-                        const obj = {};
-                        headers.forEach((h, idx) => { 
-                            obj[h] = values[idx] ? values[idx].replace(/"/g, '') : ''; 
-                        });
-                        obj.minGrade = parseGrade(obj['ادنى صف']);
-                        obj.maxGrade = parseGrade(obj['اعلى صف']);
-                        obj.students = parseInt(toEnglish(obj['مجموع الطلاب'])) || 0;
-                        obj.teachers = parseFloat(toEnglish(obj['مجموع المعلمين'])) || 0;
-                        schoolsData.push(obj);
-                    }
-                }
-                
-                if (schoolsData.length === 0) {
-                    throw new Error('No schools data parsed');
-                }
-                
-                initFilters();
-                renderSchools();
-                updateStats();
+
+                displaySchools(prepared, cachePayload.generatedAt, 'محدّثة');
+                freshDataLoaded = true;
             } catch (error) {
-                console.error('Error loading data:', error);
-                document.getElementById('schoolsList').innerHTML = `
-                    <div class="no-results">
-                        <h3>❌ خطأ في تحميل البيانات</h3>
-                        <p>${error.message}</p>
-                        <p style="margin-top:10px; font-size:12px;">يرجى التحقق من الاتصال بالإنترنت</p>
-                    </div>
-                `;
+                console.warn('تعذّر تحميل ملف البيانات الأحدث:', error);
+            }
+
+            if (!freshDataLoaded) {
+                try {
+                    const cached = localStorage.getItem(LOCAL_DATA_KEY);
+                    if (!cached) throw new Error('لا توجد نسخة محفوظة على هذا الجهاز');
+                    const payload = JSON.parse(cached);
+                    displaySchools(payload.schools, payload.generatedAt, 'نسخة محفوظة دون اتصال');
+                } catch (cacheError) {
+                    console.error('فشل تحميل البيانات:', cacheError);
+                    showDataStatus('تعذّر تحميل البيانات ولا توجد نسخة محفوظة. يرجى إعادة المحاولة عند توفر الاتصال.', true);
+                    document.getElementById('schoolsList').innerHTML = `
+                        <div class="no-results">
+                            <h3>تعذّر تحميل بيانات المدارس</h3>
+                            <p>لم نتمكن من الوصول إلى ملف البيانات، ولا توجد نسخة سابقة محفوظة على هذا الجهاز.</p>
+                            <p style="margin-top:10px;font-size:12px;">سيتم تحميل البيانات تلقائياً بعد نشر أول نسخة من ملف البيانات.</p>
+                        </div>
+                    `;
+                }
             }
         }
-        
+
         function initFilters() {
             const villages = [...new Set(schoolsData.map(s => s['القرية']))].filter(Boolean).sort();
             const villageSelect = document.getElementById('villageFilter');
