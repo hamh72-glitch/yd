@@ -3,7 +3,7 @@ name: Sync Yatta Schools from Google Sheets
 on:
   workflow_dispatch:
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "17 * * * *"
   push:
     paths:
       - "scripts/sync_schools.py"
